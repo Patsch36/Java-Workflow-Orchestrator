@@ -1,0 +1,17 @@
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.iml
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# macOS resource forks (exFAT drives)
+._*
