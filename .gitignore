@@ -15,3 +15,5 @@ Thumbs.db
 
 # macOS resource forks (exFAT drives)
 ._*
+
+target/

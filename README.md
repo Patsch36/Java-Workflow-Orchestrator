@@ -24,13 +24,13 @@ WorkflowResult result = Workflow.builder()
     .task("load",      ctx   -> loadToDb(ctx.result("transform")))
     .dependsOn("transform", "fetch")
     .dependsOn("load",      "transform")
-    .retryOn(IOException.class, RetryPolicy.exponential(3))
+    .retryOn("fetch", RetryPolicy.exponential(3, 100))
     .withListener(new LoggingListener())
     .build()
     .execute();
 
-System.out.println(result.status());          // SUCCESS
-System.out.println(result.get("load"));       // TaskResult[status=SUCCESS, ...]
+System.out.println(result.status());                    // SUCCESS
+System.out.println(result.taskResult("load").status()); // SUCCESS
 ```
 
 ---
@@ -42,10 +42,11 @@ System.out.println(result.get("load"));       // TaskResult[status=SUCCESS, ...]
 | **DAG resolution** | Topological sort (Kahn's algorithm) with cycle detection |
 | **Parallel execution** | Independent tasks run concurrently via `CompletableFuture` |
 | **Dependency ordering** | Tasks wait for all their dependencies before starting |
-| **Retry logic** | Fixed delay, exponential backoff, per-exception filtering |
+| **Retry logic** | Fixed, fixed-delay, exponential backoff; per-exception type filtering |
 | **Failure strategies** | `FAIL_FAST` (abort on first error) or `CONTINUE` (run all possible tasks) |
-| **Plugin hooks** | `WorkflowListener` interface — observe start/complete/fail events |
-| **Zero dependencies** | Only SLF4J API at runtime; you choose the logger |
+| **Plugin hooks** | `WorkflowListener` interface — observe start/complete/fail/skip events |
+| **Type-safe context** | Generic `TaskContext` passes results between tasks without casting |
+| **Zero dependencies** | Only SLF4J API at runtime; you choose the logging backend |
 
 ---
 
@@ -59,24 +60,37 @@ System.out.println(result.get("load"));       // TaskResult[status=SUCCESS, ...]
 </dependency>
 ```
 
-Add a SLF4J-compatible logger (e.g., Logback) to see structured execution logs.
+Add a SLF4J-compatible logger (e.g., Logback) to see structured execution logs:
+
+```xml
+<dependency>
+    <groupId>ch.qos.logback</groupId>
+    <artifactId>logback-classic</artifactId>
+    <version>1.5.6</version>
+    <scope>runtime</scope>
+</dependency>
+```
 
 ---
 
-## Usage
+## Quick Start
 
-### Minimal example
+### 1. Minimal single-task workflow
 
 ```java
-Workflow wf = Workflow.builder()
-    .task("hello", () -> "Hello, World!")
-    .build();
+WorkflowResult result = Workflow.builder()
+    .task("greet", () -> "Hello, MiniFlow!")
+    .build()
+    .execute();
 
-WorkflowResult result = wf.execute();
-result.get("hello").value(); // "Hello, World!"
+String value = result.taskResult("greet").valueAs(String.class).orElse("");
+// "Hello, MiniFlow!"
 ```
 
-### ETL pipeline with context passing
+### 2. Sequential pipeline with context passing
+
+Each task's return value is stored under its name in `TaskContext`.
+Downstream tasks retrieve it with `ctx.result("task-name")`.
 
 ```java
 Workflow.builder()
@@ -89,10 +103,11 @@ Workflow.builder()
     .execute();
 ```
 
-### Parallel fan-out / fan-in
+### 3. Parallel fan-out / fan-in
+
+Tasks with no mutual dependencies are executed concurrently.
 
 ```java
-// validate, enrich-a, enrich-b run in parallel; merge waits for all three
 Workflow.builder()
     .task("validate",  ()  -> validate(data))
     .task("enrich-a",  ()  -> enrichFromServiceA(data))
@@ -106,39 +121,40 @@ Workflow.builder()
     .dependsOn("merge", "enrich-b")
     .build()
     .execute();
+// validate, enrich-a, enrich-b run in parallel; merge waits for all three
 ```
 
-### Retry with exponential backoff
+### 4. Retry with exponential backoff
 
 ```java
 Workflow.builder()
-    .task("call-api", () -> httpClient.get("/data"))
-    .retryOn(IOException.class, RetryPolicy.exponential(3))  // 3 attempts: 100ms, 200ms, 400ms
+    .task("call-api", ctx -> httpClient.get("/data"))
+    .retryOn("call-api", RetryPolicy.exponential(3, 100))
+    // attempt 1 immediately, then 100 ms, then 200 ms
     .build()
     .execute();
 ```
 
-### CONTINUE on failure
+### 5. Continue on failure
 
 ```java
-// even if "step-a" fails, "step-b" (independent) still runs; "step-c" (depends on step-a) is SKIPPED
 Workflow.builder()
-    .task("step-a", () -> riskyOperation())
-    .task("step-b", () -> independentOperation())
-    .task("step-c", ctx -> followUp(ctx.result("step-a")))
+    .task("step-a", () -> riskyOperation())         // fails
+    .task("step-b", () -> independentOperation())   // runs regardless
+    .task("step-c", ctx -> followUp(ctx.result("step-a")))  // skipped (dep failed)
     .dependsOn("step-c", "step-a")
     .failureStrategy(FailureStrategy.CONTINUE)
     .build()
     .execute();
 ```
 
-### Custom listener
+### 6. Custom listener
 
 ```java
 public class MetricsListener implements WorkflowListener {
     @Override
-    public void onTaskComplete(String taskName, TaskResult<?> result, Duration elapsed) {
-        metrics.record("miniflow.task." + taskName, elapsed.toMillis());
+    public void onTaskComplete(String taskName, TaskResult result) {
+        metrics.record("miniflow.task." + taskName, result.durationMs());
     }
 }
 
@@ -151,6 +167,30 @@ Workflow.builder()
 
 ---
 
+## Running the Examples
+
+The project ships with runnable examples in `src/main/java/.../examples/`. All require Java 21+ and Maven:
+
+```bash
+# Clone and build first
+git clone https://github.com/Patsch36/miniflow.git
+cd miniflow
+mvn compile -DskipTests
+```
+
+| Example | What it shows | Command |
+|---|---|---|
+| `BasicWorkflowExample` | Builder, single tasks, result inspection | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.BasicWorkflowExample"` |
+| `EtlPipelineExample` | Sequential pipeline, TaskContext | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.EtlPipelineExample"` |
+| `ParallelFanOutExample` | Fan-out/fan-in, TopologicalSort.levels() | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.ParallelFanOutExample"` |
+| `RetryPolicyExample` | All retry strategies + exception filtering | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.RetryPolicyExample"` |
+| `FailureStrategyExample` | FAIL_FAST vs CONTINUE side by side | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.FailureStrategyExample"` |
+| `CustomListenerExample` | Audit log + metrics listener | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.CustomListenerExample"` |
+| `TypeSafeContextExample` | Generics, valueAs(), hasResult(), snapshot() | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.TypeSafeContextExample"` |
+| `CycleDetectionExample` | CyclicDependencyException at build time | `mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.CycleDetectionExample"` |
+
+---
+
 ## Architecture
 
 ```
@@ -160,9 +200,9 @@ Workflow.builder()
                      │  Workflow.builder()                      │
                      │    .task(name, fn)        ─────────────► WorkflowBuilder
                      │    .dependsOn(a, b)                      │
-                     │    .retryOn(ex, policy)                  │
+                     │    .retryOn(name, policy)                │
                      │    .withListener(l)                      │
-                     │    .build()                              │
+                     │    .build()  ← validates DAG here        │
                      └──────────────────┬──────────────────────┘
                                         │ execute()
                                         ▼
@@ -191,25 +231,41 @@ Workflow.builder()
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Concurrency | `CompletableFuture` + `ExecutorService` | Composable, no blocked threads |
-| DAG algorithm | Kahn's BFS topological sort | O(V+E), deterministic, easy cycle detection |
+| Concurrency | `CompletableFuture` + `ExecutorService` | Composable, no blocked threads waiting |
+| DAG algorithm | Kahn's BFS topological sort | O(V+E), deterministic order, easy cycle detection |
 | Context storage | `ConcurrentHashMap` with null sentinel | Thread-safe, allows null task results |
-| Failure propagation | Upstream fail → downstream skip | Transitive without explicit bookkeeping |
-| No logging dependency | SLF4J API facade only | Library best practice |
+| Failure propagation | Upstream fail → downstream skip (transitive) | No explicit bookkeeping needed |
+| No logging dependency | SLF4J API facade only | Library best practice — consumer chooses backend |
 
 ---
 
-## Building from source
+## Building and Testing
 
 ```bash
-git clone https://github.com/Patsch36/miniflow.git
-cd miniflow
-mvn verify          # compile, test, coverage check, javadoc
+mvn test            # run unit tests only (44 tests)
+mvn verify          # full build: compile, test, JaCoCo coverage, Javadoc
+mvn compile         # compile only (no tests)
 ```
 
 Requirements: Java 21+, Maven 3.9+
 
+### Running a single test class
+
+```bash
+mvn -Dtest=WorkflowExecutorTest test
+```
+
+### Running a single test method
+
+```bash
+mvn -Dtest=WorkflowExecutorTest#linearChainExecutesInOrder test
+```
+
 ---
+
+## Documentation
+
+See [DOCUMENTATION.md](DOCUMENTATION.md) for the full API reference.
 
 ## Publishing to Maven Central
 

@@ -196,6 +196,10 @@
             <phase>verify</phase>
             <goals><goal>check</goal></goals>
             <configuration>
+              <excludes>
+                <!-- Examples are runnable demos, not library code — excluded from coverage -->
+                <exclude>io/github/patsch36/miniflow/examples/**</exclude>
+              </excludes>
               <rules>
                 <rule>
                   <element>BUNDLE</element>
