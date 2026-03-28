@@ -75,6 +75,13 @@ Add a SLF4J-compatible logger (e.g., Logback) to see structured execution logs:
 
 ## Quick Start
 
+### Run examples
+The project includes runnable examples in `src/main/java/.../examples/`. See the [Running the Examples](#running-the-examples) section below for commands.
+```bash
+mvn exec:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.BasicWorkflowExample"
+mvn compile org.codehaus.mojo:exec-maven-plugin:3.1.0:java -Dexec.mainClass="io.github.patsch36.miniflow.examples.SampleMain"
+```
+
 ### 1. Minimal single-task workflow
 
 ```java
